@@ -1,0 +1,279 @@
+# Compile mkxp-z (moteur RPG Maker XP / Pokémon Essentials) pour Nintendo Switch.
+#
+# Produit :
+#   - mkxp-z_switch.nro        : lecteur "universel" (RetroArch + core mkxp-z).
+#                                On choisit le Game.ini d'un jeu sur la carte SD.
+#   - mkxp-z_bootstrap.elf     : base pour fabriquer un .nro autonome par jeu
+#                                (voir scripts/pack-game.sh ou l'option game_url).
+#   - <titre>.nro (optionnel)  : .nro autonome d'un jeu si game_url est renseigné.
+#
+# Basé sur la branche "libretro" de white-axe/mkxp-z et sur son autobuild.yml.
+
+name: Build Switch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mkxpz_ref:
+        description: "Commit ou branche de white-axe/mkxp-z"
+        default: "650cb0888a07d0b5044e131160ddfa53feaf595b"
+      retroarch_tag:
+        description: "Version de RetroArch"
+        default: "v1.22.2"
+      game_url:
+        description: "(Optionnel) Lien DIRECT vers un .zip d'un jeu, pour créer un .nro autonome"
+        default: ""
+      game_title:
+        description: "(Optionnel) Nom du jeu affiché dans le menu Homebrew"
+        default: "Pokemon Fangame"
+      game_author:
+        description: "(Optionnel) Auteur du jeu"
+        default: "Fangame"
+  push:
+    branches: [main]
+    paths: [".github/workflows/build-switch.yml"]
+
+env:
+  MKXPZ_REPO: https://github.com/white-axe/mkxp-z.git
+  MKXPZ_REF: ${{ github.event.inputs.mkxpz_ref || '650cb0888a07d0b5044e131160ddfa53feaf595b' }}
+  RETROARCH_TAG: ${{ github.event.inputs.retroarch_tag || 'v1.22.2' }}
+  DEVKITPRO_IMAGE: reallibretroretroarch/libretro-build-libnx-devkitpro:v4-10-0
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Étape 1 : partie indépendante de la plateforme (Ruby compilé en WASM -> C)
+  # ---------------------------------------------------------------------------
+  stage1:
+    name: Stage 1 (Ruby / WASM)
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: white-axe/expose-actions-environment@v1
+
+      - name: Récupérer mkxp-z
+        run: |
+          git init mkxp-z
+          cd mkxp-z
+          git remote add origin "$MKXPZ_REPO"
+          git fetch --depth 1 origin "$MKXPZ_REF"
+          git checkout FETCH_HEAD
+
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl build-essential automake libtool zip universal-ctags ruby nodejs npm
+          npm install @actions/artifact@4 fast-glob@3
+
+      - name: WASI SDK 30 + Binaryen
+        run: |
+          curl -fLo wasi.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-30/wasi-sdk-30.0-x86_64-linux.tar.gz
+          mkdir -p "$RUNNER_TEMP/wasi-sdk" && tar -xzf wasi.tar.gz -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
+          curl -fLo binaryen.tar.gz https://github.com/WebAssembly/binaryen/releases/download/version_126/binaryen-version_126-x86_64-linux.tar.gz
+          mkdir -p "$RUNNER_TEMP/binaryen" && tar -xzf binaryen.tar.gz -C "$RUNNER_TEMP/binaryen" --strip-components=1
+
+      - name: Build stage 1
+        run: |
+          cd mkxp-z/libretro
+          make -j "$(nproc)" WASI_SDK="$RUNNER_TEMP/wasi-sdk" WASM_OPT="$RUNNER_TEMP/binaryen/bin/wasm-opt"
+
+      - id: upload
+        name: Upload stage 1
+        run: |
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            import fg from "fast-glob";
+            import fs from "fs";
+            process.chdir("mkxp-z/libretro/build/libretro-stage1");
+            const {id} = await new DefaultArtifactClient().uploadArtifact("stage1", fg.globSync("**"), ".");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `artifact-id=${id}\n`);
+          '
+
+  # ---------------------------------------------------------------------------
+  # Étape 2 : core libretro pour libnx (aarch64 / Cortex-A57)
+  # ---------------------------------------------------------------------------
+  core:
+    name: Core mkxp-z (libnx)
+    needs: stage1
+    runs-on: ubuntu-latest
+    container:
+      image: reallibretroretroarch/libretro-build-libnx-devkitpro:v4-10-0
+      options: -u root
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: white-axe/expose-actions-environment@v1
+
+      - name: Outils (node, meson, cmake, git)
+        shell: bash
+        run: |
+          curl -fLo ~/mf.sh "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh"
+          bash ~/mf.sh -b -p ~/miniforge3
+          ~/miniforge3/bin/conda install -y nodejs=22 git jq meson cmake ninja
+          echo "$HOME/miniforge3/bin" >> "$GITHUB_PATH"
+
+      - name: Récupérer mkxp-z
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          git init mkxp-z && cd mkxp-z
+          git remote add origin "$MKXPZ_REPO"
+          git fetch --depth 1 origin "$MKXPZ_REF"
+          git checkout FETCH_HEAD
+          npm install @actions/artifact@4 fast-glob@3
+
+      - name: Télécharger stage 1
+        shell: bash
+        run: |
+          cd mkxp-z
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            await new DefaultArtifactClient().downloadArtifact(${{ needs.stage1.outputs.artifact-id }}, {path: "libretro/build/libretro-stage1"});
+          '
+
+      - name: Compiler le core
+        shell: bash
+        run: |
+          cd mkxp-z
+          meson setup build --cross-file libretro/meson-switch.txt --buildtype release \
+            -Db_lto=true -Dlibretro=true -Dlibretro_save_states=true
+          ninja -C build -v
+          mkdir -p ~/dist && cp build/mkxp-z_libretro.a ~/dist/libretro_libnx.a
+
+      - id: upload
+        name: Upload core
+        shell: bash
+        run: |
+          cd mkxp-z
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            import fs from "fs";
+            const {id} = await new DefaultArtifactClient().uploadArtifact("libretro_libnx", [process.env.HOME + "/dist/libretro_libnx.a"], process.env.HOME + "/dist");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `artifact-id=${id}\n`);
+          '
+
+  # ---------------------------------------------------------------------------
+  # Étape 3 : RetroArch + core => .nro (standard) / .elf (bootstrap)
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: NRO ${{ matrix.type }}
+    needs: core
+    runs-on: ubuntu-latest
+    container:
+      image: reallibretroretroarch/libretro-build-libnx-devkitpro:v4-10-0
+      options: -u root
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [standard, bootstrap]
+    steps:
+      - name: Outils
+        shell: bash
+        run: |
+          curl -fLo ~/mf.sh "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh"
+          bash ~/mf.sh -b -p ~/miniforge3
+          ~/miniforge3/bin/conda install -y nodejs=22 git
+          echo "$HOME/miniforge3/bin" >> "$GITHUB_PATH"
+
+      - uses: white-axe/expose-actions-environment@v1
+
+      - name: Sources (mkxp-z pour les patchs, RetroArch)
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          cd ~
+          git init mkxp-z && (cd mkxp-z && git remote add origin "$MKXPZ_REPO" && git fetch --depth 1 origin "$MKXPZ_REF" && git checkout FETCH_HEAD)
+          git clone --depth 1 -b "$RETROARCH_TAG" https://github.com/libretro/RetroArch retroarch
+          cd ~/mkxp-z && npm install @actions/artifact@4 fast-glob@3
+
+      - name: Télécharger le core
+        shell: bash
+        run: |
+          cd ~/mkxp-z
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            await new DefaultArtifactClient().downloadArtifact(${{ needs.core.outputs.artifact-id }}, {path: process.env.HOME + "/retroarch"});
+          '
+
+      - name: Compiler RetroArch
+        shell: bash
+        run: |
+          cd ~/retroarch
+          # Correctif audio Switch requis pour RetroArch 1.22.2 (cf. dépôt mkxp-z)
+          if [ "$RETROARCH_TAG" = "v1.22.2" ]; then git apply ~/mkxp-z/libretro/retroarch-pr18459.patch; fi
+          mkdir -p ~/dist
+          if [ "${{ matrix.type }}" = "bootstrap" ]; then
+            git apply ~/mkxp-z/libretro/switch-bootstrap/switch-bootstrap.patch
+            make -f Makefile.libnx LIBRETRO=mkxp-z -j"$(nproc)"
+            /opt/devkitpro/devkitA64/bin/aarch64-none-elf-strip retroarch_switch.elf
+            cp retroarch_switch.elf ~/dist/mkxp-z_bootstrap.elf
+            cp -r ~/mkxp-z/libretro/switch-bootstrap/romfs ~/dist/romfs
+          else
+            make -f Makefile.libnx LIBRETRO=mkxp-z -j"$(nproc)"
+            cp retroarch_switch.nro ~/dist/mkxp-z_switch.nro
+          fi
+
+      - name: Upload
+        shell: bash
+        run: |
+          cd ~/mkxp-z
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            import fg from "fast-glob";
+            process.chdir(process.env.HOME + "/dist");
+            await new DefaultArtifactClient().uploadArtifact("switch-${{ matrix.type }}", fg.globSync("**", {dot: true}), ".");
+          '
+
+  # ---------------------------------------------------------------------------
+  # Étape 4 (optionnelle) : .nro autonome pour UN jeu (game_url renseigné)
+  # ---------------------------------------------------------------------------
+  pack:
+    name: NRO autonome du jeu
+    needs: frontend
+    if: ${{ github.event.inputs.game_url != '' }}
+    runs-on: ubuntu-latest
+    container:
+      image: reallibretroretroarch/libretro-build-libnx-devkitpro:v4-10-0
+      options: -u root
+    steps:
+      - uses: actions/checkout@v4
+        continue-on-error: true
+      - name: Outils
+        shell: bash
+        run: |
+          curl -fLo ~/mf.sh "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh"
+          bash ~/mf.sh -b -p ~/miniforge3
+          ~/miniforge3/bin/conda install -y nodejs=22 unzip zip p7zip
+          echo "$HOME/miniforge3/bin" >> "$GITHUB_PATH"
+      - uses: white-axe/expose-actions-environment@v1
+      - name: Récupérer le bootstrap
+        shell: bash
+        run: |
+          mkdir -p ~/w && cd ~/w && npm install @actions/artifact@4
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            const c = new DefaultArtifactClient();
+            const {artifact} = await c.getArtifact("switch-bootstrap");
+            await c.downloadArtifact(artifact.id, {path: process.env.HOME + "/w/bootstrap"});
+          '
+      - name: Télécharger et empaqueter le jeu
+        shell: bash
+        env:
+          GAME_URL: ${{ github.event.inputs.game_url }}
+          GAME_TITLE: ${{ github.event.inputs.game_title }}
+          GAME_AUTHOR: ${{ github.event.inputs.game_author }}
+        run: |
+          cd ~/w
+          curl -fL --retry 3 -o game.archive "$GAME_URL"
+          export PATH="/opt/devkitpro/tools/bin:$PATH"
+          bash "$GITHUB_WORKSPACE/scripts/pack-game.sh" game.archive "$GAME_TITLE" "$GAME_AUTHOR" bootstrap ~/w/out
+      - name: Upload
+        shell: bash
+        run: |
+          cd ~/w
+          node --input-type=module -e '
+            import {DefaultArtifactClient} from "@actions/artifact";
+            import fs from "fs";
+            const files = fs.readdirSync("out").map(f => "out/" + f);
+            await new DefaultArtifactClient().uploadArtifact("jeu-nro", files, "out");
+          '
