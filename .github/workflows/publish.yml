@@ -38,6 +38,29 @@ jobs:
           mkdir dl && cd dl
           gh run download "${{ steps.run.outputs.id }}" -n switch-standard -D standard
           gh run download "${{ steps.run.outputs.id }}" -n switch-bootstrap -D bootstrap
+          gh run download "${{ steps.run.outputs.id }}" -n stage1 -D stage1 && tar czf libretro-stage1.tar.gz -C stage1 .
+
+      - name: Renommer l'entrée du menu Homebrew
+        run: |
+          # Par défaut le .nro s'affiche "RetroArch / libretro Team" : on réécrit le NACP.
+          python3 - dl/standard/mkxp-z_switch.nro <<'EOF'
+          import struct, sys
+          p = sys.argv[1]
+          d = bytearray(open(p, 'rb').read())
+          n = struct.unpack_from('<I', d, 24)[0]
+          assert d[n:n+4] == b'ASET'
+          _, io, isz, no, nsz, ro, rsz = struct.unpack_from('<IQQQQQQ', d, n + 4)
+          base = n + no
+          name = 'Pokemon XP Player'.encode()
+          author = 'mkxp-z / RetroArch'.encode()
+          for lang in range(16):
+              off = base + lang * 0x300
+              d[off:off+0x200] = name.ljust(0x200, b'\0')
+              d[off+0x200:off+0x300] = author.ljust(0x100, b'\0')
+          d[base+0x3060:base+0x3070] = b'1.0.0'.ljust(0x10, b'\0')
+          open(p, 'wb').write(d)
+          print('NACP renommé')
+          EOF
 
       - name: Vérifier le .nro
         run: |
@@ -63,6 +86,7 @@ jobs:
           gh release create "$tag" \
             dl/standard/mkxp-z_switch.nro \
             dl/mkxp-z_bootstrap.zip \
+            dl/libretro-stage1.tar.gz \
             --title "Lecteur Switch (build ${{ steps.run.outputs.id }})" \
             --notes "Copier **mkxp-z_switch.nro** dans \`SD:/switch/mkxp-z/\` puis le lancer en mode titre (maintenir R sur un jeu). Le zip bootstrap sert à fabriquer un .nro par jeu (scripts/pack-game.sh)." \
             --latest
