@@ -16,6 +16,11 @@ La compilation se fait sur GitHub Actions (devkitPro + conteneur libretro) :
    - `switch-bootstrap` → base pour un `.nro` autonome par jeu
    - `jeu-nro` → seulement si `game_url` a été rempli
 
+## Télécharger
+
+Dernière version : onglet **Releases** du dépôt → `mkxp-z_switch.nro` (fichier direct, pas de zip).
+Dans le menu Homebrew il s'affiche sous le nom **Pokemon XP Player**.
+
 ## Installer (lecteur universel)
 
 ```
@@ -54,7 +59,14 @@ Indispensable pour les combats Essentials. Utiliser **sys-clk** avec un profil p
 | v19 / v20 / v21 | mkxp-z | ✅ conçu pour |
 | ≤ v18 | RGSS Windows (Game.exe) | ⚠️ selon les scripts Win32API |
 
-À remplir après tests : Fire Ash, Re:Union.
+Tests automatiques (workflow *Game test*, même moteur compilé pour PC) :
+
+| Jeu | Moteur | Résultat |
+|---|---|---|
+| Pokémon Fire Ash 3.6 Part 1.2 | Essentials v19.1 (mkxp-z, Ruby 3.0) | ✅ intro, écran titre, carte, menu équipe |
+| Pokémon Re:Union 2.1 | Essentials récent (mkxp-z, Ruby 3.1) | ✅ choix de langue, intro, écran titre |
+
+Pour tester un autre jeu : Actions → **Game test** → nom + lien Mega/direct.
 
 ## Licence
 
