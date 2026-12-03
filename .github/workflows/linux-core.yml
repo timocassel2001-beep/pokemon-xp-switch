@@ -1,0 +1,53 @@
+# Core mkxp-z pour Linux x86_64 : même moteur que sur Switch, utilisé pour
+# tester les jeux sur PC (RetroArch) avant de les copier sur la console.
+name: Linux test core
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run 'Build Switch' dont on réutilise le stage 1 (vide = dernier réussi)"
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  MKXPZ_REPO: https://github.com/white-axe/mkxp-z.git
+  MKXPZ_REF: 650cb0888a07d0b5044e131160ddfa53feaf595b
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential meson ninja-build cmake git
+
+      - name: Sources + stage 1
+        run: |
+          git init mkxp-z && cd mkxp-z
+          git remote add origin "$MKXPZ_REPO"
+          git fetch --depth 1 origin "$MKXPZ_REF" && git checkout FETCH_HEAD
+          id="${{ github.event.inputs.run_id }}"
+          [ -n "$id" ] || id=$(gh run list -w "Build Switch" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$id" -n stage1 -D libretro/build/libretro-stage1
+
+      - name: Compiler
+        run: |
+          cd mkxp-z
+          meson setup build --buildtype release -Dlibretro=true -Dlibretro_save_states=true
+          ninja -C build
+          ls -l build/*.so
+          cp build/mkxp-z_libretro.so ../
+
+      - name: Release
+        run: |
+          gh release delete linux-core -y --cleanup-tag 2>/dev/null || true
+          gh release create linux-core mkxp-z_libretro.so --prerelease \
+            --title "Core Linux x86_64 (tests)" \
+            --notes "Core mkxp-z pour RetroArch Linux, identique au moteur Switch. Sert à tester les jeux sur PC."
