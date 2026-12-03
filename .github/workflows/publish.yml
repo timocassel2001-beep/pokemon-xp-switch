@@ -1,0 +1,68 @@
+# Publie les fichiers d'une compilation "Build Switch" dans une Release GitHub,
+# pour pouvoir télécharger directement le .nro (sans zip) depuis la Switch ou le téléphone.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID du run 'Build Switch' à publier (vide = dernier réussi)"
+        default: ""
+  workflow_run:
+    workflows: ["Build Switch"]
+    types: [completed]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Trouver le run
+        id: run
+        run: |
+          id="${{ github.event.inputs.run_id || github.event.workflow_run.id }}"
+          if [ -z "$id" ]; then
+            id=$(gh run list -w "Build Switch" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Télécharger les artefacts
+        run: |
+          mkdir dl && cd dl
+          gh run download "${{ steps.run.outputs.id }}" -n switch-standard -D standard
+          gh run download "${{ steps.run.outputs.id }}" -n switch-bootstrap -D bootstrap
+
+      - name: Vérifier le .nro
+        run: |
+          cd dl
+          nro=standard/mkxp-z_switch.nro
+          magic=$(dd if="$nro" bs=1 skip=16 count=4 2>/dev/null)
+          size=$(stat -c %s "$nro")
+          nrosize=$(od -An -tu4 -j24 -N4 "$nro" | tr -d ' ')
+          aset=$(dd if="$nro" bs=1 skip="$nrosize" count=4 2>/dev/null)
+          echo "magic=$magic taille=$size taille_nro=$nrosize assets=$aset"
+          [ "$magic" = "NRO0" ] || { echo "En-tête NRO invalide"; exit 1; }
+          [ "$aset" = "ASET" ] || echo "::warning::Pas de section ASET (icône/nom absents)"
+          {
+            echo "### Vérification"
+            echo "- En-tête : \`$magic\`, taille $size octets, section assets : \`${aset:-aucune}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          (cd bootstrap && zip -qr ../mkxp-z_bootstrap.zip .)
+
+      - name: Créer la release
+        run: |
+          tag="build-${{ steps.run.outputs.id }}"
+          gh release delete "$tag" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" \
+            dl/standard/mkxp-z_switch.nro \
+            dl/mkxp-z_bootstrap.zip \
+            --title "Lecteur Switch (build ${{ steps.run.outputs.id }})" \
+            --notes "Copier **mkxp-z_switch.nro** dans \`SD:/switch/mkxp-z/\` puis le lancer en mode titre (maintenir R sur un jeu). Le zip bootstrap sert à fabriquer un .nro par jeu (scripts/pack-game.sh)." \
+            --latest
