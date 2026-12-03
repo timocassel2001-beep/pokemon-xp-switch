@@ -79,11 +79,22 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           (cd bootstrap && zip -qr ../mkxp-z_bootstrap.zip .)
 
+      - name: Kit carte SD
+        run: |
+          k=dl/kit
+          mkdir -p $k/retroarch/cores $k/retroarch/info $k/switch/pokemon-xp-player $k/pokemon-xp
+          cp dl/standard/mkxp-z_switch.nro $k/retroarch/cores/mkxp-z_libretro_libnx.nro
+          cp dl/standard/mkxp-z_switch.nro $k/switch/pokemon-xp-player/pokemon-xp-player.nro
+          curl -fsSL https://raw.githubusercontent.com/libretro/libretro-core-info/master/mkxp-z_libretro.info -o $k/retroarch/info/mkxp-z_libretro.info
+          echo "Mets ici un dossier par jeu (FireAsh, ReUnion...), avec son Game.ini." > $k/pokemon-xp/LISEZ-MOI.txt
+          (cd $k && zip -qr ../kit-sd-pokemon-xp.zip .)
+
       - name: Créer la release
         run: |
           tag="build-${{ steps.run.outputs.id }}"
           gh release delete "$tag" -y --cleanup-tag 2>/dev/null || true
           gh release create "$tag" \
+            dl/kit-sd-pokemon-xp.zip \
             dl/standard/mkxp-z_switch.nro \
             dl/mkxp-z_bootstrap.zip \
             dl/libretro-stage1.tar.gz \

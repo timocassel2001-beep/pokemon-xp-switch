@@ -18,7 +18,9 @@ La compilation se fait sur GitHub Actions (devkitPro + conteneur libretro) :
 
 ## Télécharger
 
-Dernière version : onglet **Releases** du dépôt → `mkxp-z_switch.nro` (fichier direct, pas de zip).
+Dernière version : onglet **Releases** du dépôt → `kit-sd-pokemon-xp.zip`, à extraire à la racine de la carte SD.
+Il contient le core (`retroarch/cores/mkxp-z_libretro_libnx.nro`), son fichier `retroarch/info/mkxp-z_libretro.info`
+(sans lui RetroArch affiche « No core available ») et un raccourci pour le menu Homebrew.
 Dans le menu Homebrew il s'affiche sous le nom **Pokemon XP Player**.
 
 ## Installer (lecteur universel)
