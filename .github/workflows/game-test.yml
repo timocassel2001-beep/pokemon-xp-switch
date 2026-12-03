@@ -1,0 +1,83 @@
+# Teste qu'un fangame se lance avec le moteur mkxp-z (même core que sur Switch,
+# compilé pour Linux) : téléchargement, lancement sans écran, captures d'écran, logs.
+name: Game test
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Nom court du jeu (ex. fireash)"
+        required: true
+      urls:
+        description: "Liens de téléchargement (Mega ou direct), séparés par des espaces. Ils sont extraits dans le même dossier."
+        required: true
+      duration:
+        description: "Durée du test en secondes"
+        default: "120"
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus retroarch xvfb xdotool imagemagick megatools p7zip-full unrar-free unzip libgl1-mesa-dri
+          gh release download linux-core -p mkxp-z_libretro.so -D core
+
+      - name: Télécharger le jeu
+        env:
+          URLS: ${{ github.event.inputs.urls }}
+        run: |
+          mkdir -p dl game
+          cd dl
+          for u in $URLS; do
+            case "$u" in
+              *mega.nz*) megadl --no-progress "$u" ;;
+              *) curl -fLO --retry 3 "$u" ;;
+            esac
+          done
+          ls -la
+          for f in *; do
+            case "${f,,}" in
+              *.zip|*.7z|*.rar) 7z x -y -o../game "$f" >/dev/null || unrar x -o+ "$f" ../game/ ;;
+              *) cp -r "$f" ../game/ ;;
+            esac
+          done
+          cd ../game
+          # Un dossier Audio fourni à part : le fusionner avec la racine du jeu
+          ini=$(find . -maxdepth 4 -iname game.ini | head -n 1); root=$(dirname "$ini")
+          for a in $(find . -maxdepth 3 -type d -name Audio -not -path "$root/Audio"); do
+            echo "Fusion de $a dans $root/Audio"; mkdir -p "$root/Audio"; cp -rn "$a"/. "$root/Audio/"
+          done
+          du -sh .
+
+      - name: Lancer le jeu
+        run: bash scripts/test-game.sh core/mkxp-z_libretro.so game "out" "${{ github.event.inputs.duration }}"
+
+      - name: Résumé
+        if: always()
+        run: |
+          {
+            echo "## ${{ github.event.inputs.name }}"
+            cat out/RESULTAT.txt 2>/dev/null
+            echo '```'; tail -n 40 out/erreurs.txt 2>/dev/null; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier les captures
+        if: always()
+        run: |
+          cd out && zip -qr ../test-${{ github.event.inputs.name }}.zip . && cd ..
+          tag="test-${{ github.event.inputs.name }}"
+          gh release delete "$tag" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" test-${{ github.event.inputs.name }}.zip --prerelease \
+            --title "Test : ${{ github.event.inputs.name }}" --notes "Captures et logs du test automatique."
